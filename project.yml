@@ -1,0 +1,22 @@
+name: ORB3iOS
+options:
+  bundleIdPrefix: com.intoward.orb3
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+targets:
+  ORB3iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: iOS/ORB3iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.intoward.orb3.ios
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSCameraUsageDescription: "ORB3iOS uses the camera to capture frames for visual SLAM."
+        INFOPLIST_KEY_UIUserInterfaceStyle: Automatic
