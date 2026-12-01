@@ -1,22 +1,126 @@
+# XcodeGen project for Toast SLAM (ORB-SLAM3 on iPhone 12 Pro).
+# Run scripts/bootstrap.sh first (downloads OpenCV + Eigen, builds the vocabulary), then:
+#   xcodegen generate && open ORB3iOS.xcodeproj
 name: ORB3iOS
 options:
   bundleIdPrefix: com.intoward.orb3
   deploymentTarget:
-    iOS: "15.0"
+    iOS: "17.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+    CLANG_CXX_LIBRARY: "libc++"
+    # Device only: the camera, LiDAR and IMU are the point, and the prebuilt OpenCV framework
+    # has no arm64 simulator slice.
+    SUPPORTED_PLATFORMS: iphoneos
+    SUPPORTS_MACCATALYST: NO
+    ARCHS: arm64
+    HEADER_SEARCH_PATHS:
+      - $(SRCROOT)/ThirdParty/ORB_SLAM3
+      - $(SRCROOT)/ThirdParty/ORB_SLAM3/include
+      - $(SRCROOT)/ThirdParty/ORB_SLAM3/include/CameraModels
+      - $(SRCROOT)/ThirdParty/ORB_SLAM3/Thirdparty
+      - $(SRCROOT)/ThirdParty/ORB_SLAM3/Thirdparty/Sophus
+      - $(SRCROOT)/Vendor/eigen
+      - $(SRCROOT)/iOS/ORB3iOS/SLAM/Core
+    FRAMEWORK_SEARCH_PATHS:
+      - $(SRCROOT)/Vendor
+
 targets:
+  # ORB-SLAM3 (+ DBoW2, g2o) and the portable SlamSession facade as one static library.
+  ORBSLAM3:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: ThirdParty/ORB_SLAM3/src
+      - path: ThirdParty/ORB_SLAM3/Thirdparty/DBoW2/DBoW2
+      - path: ThirdParty/ORB_SLAM3/Thirdparty/DBoW2/DUtils
+      - path: ThirdParty/ORB_SLAM3/Thirdparty/g2o/g2o
+        excludes:
+          - stuff/os_specific.c   # Windows-only shim
+      - path: iOS/ORB3iOS/SLAM/Core
+    settings:
+      base:
+        # SLAM is unusable at -O0, so optimise the library in Debug builds too.
+        GCC_OPTIMIZATION_LEVEL: "3"
+        GCC_PREPROCESSOR_DEFINITIONS:
+          - $(inherited)
+          - NDEBUG=1
+          - EIGEN_NO_DEBUG=1
+        GCC_WARN_INHIBIT_ALL_WARNINGS: YES
+        CLANG_ENABLE_MODULES: NO   # plain C++; keeps OpenCV's Objective-C module map out of the way
+        CLANG_ENABLE_OBJC_ARC: NO
+        SKIP_INSTALL: YES
+        DEAD_CODE_STRIPPING: YES
+        ENABLE_TESTABILITY: NO
+
   ORB3iOS:
     type: application
     platform: iOS
     sources:
       - path: iOS/ORB3iOS
+        excludes:
+          - SLAM/Core/**
+          - Resources/ORBvoc.bin
+          - Info.plist
+      - path: iOS/ORB3iOS/Resources/ORBvoc.bin
+        optional: true
+        buildPhase: resources
+      - path: LICENSE
+        buildPhase: resources
+    dependencies:
+      - target: ORBSLAM3
+      - framework: Vendor/opencv2.framework
+        embed: false
+      - sdk: Accelerate.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreImage.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreMotion.framework
+      - sdk: CoreVideo.framework
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: QuartzCore.framework
+      - sdk: UIKit.framework
+      - sdk: libz.tbd
+      - sdk: libc++.tbd
+    preBuildScripts:
+      - name: Check bootstrap
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ ! -d "$SRCROOT/Vendor/opencv2.framework" ] || [ ! -f "$SRCROOT/Vendor/eigen/Eigen/Core" ] || [ ! -f "$SRCROOT/iOS/ORB3iOS/Resources/ORBvoc.bin" ]; then
+            echo "error: Dependencies are missing. Run scripts/bootstrap.sh, then xcodegen generate."
+            exit 1
+          fi
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.intoward.orb3.ios
-        TARGETED_DEVICE_FAMILY: "1,2"
+        PRODUCT_NAME: ToastSLAM
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_OBJC_BRIDGING_HEADER: iOS/ORB3iOS/SLAM/ORB3iOS-Bridging-Header.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        DEAD_CODE_STRIPPING: YES
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - -lc++
+        INFOPLIST_FILE: iOS/ORB3iOS/Info.plist
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_NSCameraUsageDescription: "ORB3iOS uses the camera to capture frames for visual SLAM."
-        INFOPLIST_KEY_UIUserInterfaceStyle: Automatic
+        INFOPLIST_KEY_CFBundleDisplayName: Toast SLAM
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        INFOPLIST_KEY_NSCameraUsageDescription: Toast SLAM uses the rear camera (and LiDAR) to build a 3D map of your surroundings with ORB-SLAM3. Images never leave your phone.
+        INFOPLIST_KEY_NSMotionUsageDescription: Toast SLAM uses the gyroscope and accelerometer for visual-inertial SLAM.
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UIStatusBarStyle: UIStatusBarStyleDarkContent
+        INFOPLIST_KEY_UIUserInterfaceStyle: Light
