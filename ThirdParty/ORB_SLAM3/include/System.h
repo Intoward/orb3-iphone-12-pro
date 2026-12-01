@@ -14,6 +14,11 @@
 *
 * You should have received a copy of the GNU General Public License along with ORB-SLAM3.
 * If not, see <http://www.gnu.org/licenses/>.
+*
+* MODIFIED for the iOS port (see IOS_CHANGES.md): no Pangolin viewer, no Boost/OpenSSL Atlas
+* save/load, errors are reported with exceptions instead of exit(), the vocabulary can be shared
+* between System instances and loaded from a fast binary file, and System has a destructor that
+* stops/join its threads and frees the map.
 */
 
 
@@ -102,7 +107,20 @@ public:
 public:
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
     // Initialize the SLAM system. It launches the Local Mapping, Loop Closing and Viewer threads.
-    System(const string &strVocFile, const string &strSettingsFile, const eSensor sensor, const bool bUseViewer = true, const int initFr = 0, const string &strSequence = std::string());
+    // [iOS port] bUseViewer is ignored (there is no Pangolin viewer). Throws std::runtime_error on
+    // invalid settings or vocabulary instead of calling exit().
+    System(const string &strVocFile, const string &strSettingsFile, const eSensor sensor, const bool bUseViewer = false, const int initFr = 0, const string &strSequence = std::string());
+
+    // [iOS port] Same as above but uses an already loaded vocabulary. The vocabulary is NOT owned by
+    // System and must outlive it; this lets the app load the ~45 MB vocabulary once per launch.
+    System(ORBVocabulary* pVocabulary, const string &strSettingsFile, const eSensor sensor);
+
+    // [iOS port] Stops all threads (aborting any global BA), joins them and frees the map memory.
+    ~System();
+
+    // [iOS port] Loads a vocabulary from ORBvoc.txt or from the binary format (*.bin) produced by
+    // scripts/convert_vocabulary.py. Throws std::runtime_error on failure.
+    static ORBVocabulary* LoadVocabulary(const string &strVocFile);
 
     // Proccess the given stereo frame. Images must be synchronized and rectified.
     // Input images: RGB (CV_8UC3) or grayscale (CV_8U). RGB is converted to grayscale.
@@ -186,6 +204,15 @@ public:
 
     float GetImageScale();
 
+    // [iOS port] Accessors used by the app to visualise the map without the Pangolin viewer.
+    Atlas* GetAtlas() { return mpAtlas; }
+    // Latest camera->world transform. Returns false if tracking never produced a pose.
+    bool GetCurrentCameraPose(Sophus::SE3f &Twc);
+    bool IsImuInitialized();
+    eSensor GetSensor() const { return mSensor; }
+    int GetNumLoopClosures();
+    int GetNumMapMerges();
+
 #ifdef REGISTER_TIMES
     void InsertRectTime(double& time);
     void InsertResizeTime(double& time);
@@ -194,10 +221,10 @@ public:
 
 private:
 
-    void SaveAtlas(int type);
-    bool LoadAtlas(int type);
-
-    string CalculateCheckSum(string filename, int type);
+    // [iOS port] Shared constructor body.
+    void Initialize(const string &strSettingsFile, const int initFr, const string &strSequence);
+    void FreeMapMemory();
+    bool mbOwnsVocabulary;
 
     // Input sensor
     eSensor mSensor;

@@ -18,7 +18,6 @@
 
 #include "KannalaBrandt8.h"
 
-#include <boost/serialization/export.hpp>
 
 //BOOST_CLASS_EXPORT_IMPLEMENT(ORB_SLAM3::KannalaBrandt8)
 

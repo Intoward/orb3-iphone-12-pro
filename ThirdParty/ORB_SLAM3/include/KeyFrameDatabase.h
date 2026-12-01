@@ -29,9 +29,6 @@
 #include "ORBVocabulary.h"
 #include "Map.h"
 
-#include <boost/serialization/base_object.hpp>
-#include <boost/serialization/vector.hpp>
-#include <boost/serialization/list.hpp>
 
 #include<mutex>
 
@@ -46,13 +43,7 @@ class Map;
 
 class KeyFrameDatabase
 {
-    friend class boost::serialization::access;
 
-    template<class Archive>
-    void serialize(Archive& ar, const unsigned int version)
-    {
-        ar & mvBackupInvertedFileId;
-    }
 
 public:
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW

@@ -21,29 +21,17 @@
 #include "System.h"
 #include "Converter.h"
 #include <thread>
-#include <pangolin/pangolin.h>
 #include <iomanip>
-#include <openssl/md5.h>
-#include <boost/serialization/base_object.hpp>
-#include <boost/serialization/string.hpp>
-#include <boost/archive/text_iarchive.hpp>
-#include <boost/archive/text_oarchive.hpp>
-#include <boost/archive/binary_iarchive.hpp>
-#include <boost/archive/binary_oarchive.hpp>
-#include <boost/archive/xml_iarchive.hpp>
-#include <boost/archive/xml_oarchive.hpp>
+#include <stdexcept>
+#include <unordered_set>
 
 namespace ORB_SLAM3
 {
 
 Verbose::eLevel Verbose::th = Verbose::VERBOSITY_NORMAL;
 
-System::System(const string &strVocFile, const string &strSettingsFile, const eSensor sensor,
-               const bool bUseViewer, const int initFr, const string &strSequence):
-    mSensor(sensor), mpViewer(static_cast<Viewer*>(NULL)), mbReset(false), mbResetActiveMap(false),
-    mbActivateLocalizationMode(false), mbDeactivateLocalizationMode(false), mbShutDown(false)
+static void PrintWelcome(System::eSensor sensor)
 {
-    // Output welcome message
     cout << endl <<
     "ORB-SLAM3 Copyright (C) 2017-2020 Carlos Campos, Richard Elvira, Juan J. Gómez, José M.M. Montiel and Juan D. Tardós, University of Zaragoza." << endl <<
     "ORB-SLAM2 Copyright (C) 2014-2016 Raúl Mur-Artal, José M.M. Montiel and Juan D. Tardós, University of Zaragoza." << endl <<
@@ -53,25 +41,71 @@ System::System(const string &strVocFile, const string &strSettingsFile, const eS
 
     cout << "Input sensor was set to: ";
 
-    if(mSensor==MONOCULAR)
+    if(sensor==System::MONOCULAR)
         cout << "Monocular" << endl;
-    else if(mSensor==STEREO)
+    else if(sensor==System::STEREO)
         cout << "Stereo" << endl;
-    else if(mSensor==RGBD)
+    else if(sensor==System::RGBD)
         cout << "RGB-D" << endl;
-    else if(mSensor==IMU_MONOCULAR)
+    else if(sensor==System::IMU_MONOCULAR)
         cout << "Monocular-Inertial" << endl;
-    else if(mSensor==IMU_STEREO)
+    else if(sensor==System::IMU_STEREO)
         cout << "Stereo-Inertial" << endl;
-    else if(mSensor==IMU_RGBD)
+    else if(sensor==System::IMU_RGBD)
         cout << "RGB-D-Inertial" << endl;
+}
 
+ORBVocabulary* System::LoadVocabulary(const string &strVocFile)
+{
+    cout << endl << "Loading ORB Vocabulary from " << strVocFile << endl;
+
+    ORBVocabulary* pVoc = new ORBVocabulary();
+    const bool bBinary = strVocFile.size() > 4 && strVocFile.compare(strVocFile.size() - 4, 4, ".bin") == 0;
+    const bool bVocLoad = bBinary ? pVoc->loadFromBinaryFile(strVocFile) : pVoc->loadFromTextFile(strVocFile);
+    if(!bVocLoad)
+    {
+        delete pVoc;
+        throw std::runtime_error("Failed to load the ORB vocabulary from " + strVocFile);
+    }
+    cout << "Vocabulary loaded!" << endl << endl;
+    return pVoc;
+}
+
+System::System(const string &strVocFile, const string &strSettingsFile, const eSensor sensor,
+               const bool /*bUseViewer*/, const int initFr, const string &strSequence):
+    mSensor(sensor), mpViewer(static_cast<Viewer*>(NULL)), mbReset(false), mbResetActiveMap(false),
+    mbActivateLocalizationMode(false), mbDeactivateLocalizationMode(false), mbShutDown(false),
+    mbOwnsVocabulary(true)
+{
+    PrintWelcome(mSensor);
+    mpVocabulary = LoadVocabulary(strVocFile);
+    mStrVocabularyFilePath = strVocFile;
+    try {
+        Initialize(strSettingsFile, initFr, strSequence);
+    } catch (...) {
+        delete mpVocabulary;
+        throw;
+    }
+}
+
+System::System(ORBVocabulary* pVocabulary, const string &strSettingsFile, const eSensor sensor):
+    mSensor(sensor), mpVocabulary(pVocabulary), mpViewer(static_cast<Viewer*>(NULL)), mbReset(false),
+    mbResetActiveMap(false), mbActivateLocalizationMode(false), mbDeactivateLocalizationMode(false),
+    mbShutDown(false), mbOwnsVocabulary(false)
+{
+    if(!pVocabulary)
+        throw std::invalid_argument("ORB-SLAM3: vocabulary must not be null");
+    PrintWelcome(mSensor);
+    Initialize(strSettingsFile, 0, std::string());
+}
+
+void System::Initialize(const string &strSettingsFile, const int initFr, const string &strSequence)
+{
     //Check settings file
     cv::FileStorage fsSettings(strSettingsFile.c_str(), cv::FileStorage::READ);
     if(!fsSettings.isOpened())
     {
-       cerr << "Failed to open settings file at: " << strSettingsFile << endl;
-       exit(-1);
+       throw std::runtime_error("Failed to open settings file at: " + strSettingsFile);
     }
 
     cv::FileNode node = fsSettings["File.version"];
@@ -98,6 +132,15 @@ System::System(const string &strVocFile, const string &strSettingsFile, const eS
         }
     }
 
+    // [iOS port] Atlas (map) persistence relied on Boost.Serialization and OpenSSL, which are not
+    // part of this build.
+    if(!mStrLoadAtlasFromFile.empty() || !mStrSaveAtlasToFile.empty())
+    {
+        cerr << "Atlas load/save is not supported in this build; ignoring System.LoadAtlasFromFile/SaveAtlasToFile" << endl;
+        mStrLoadAtlasFromFile.clear();
+        mStrSaveAtlasToFile.clear();
+    }
+
     node = fsSettings["loopClosing"];
     bool activeLC = true;
     if(!node.empty())
@@ -105,83 +148,21 @@ System::System(const string &strVocFile, const string &strSettingsFile, const eS
         activeLC = static_cast<int>(fsSettings["loopClosing"]) != 0;
     }
 
-    mStrVocabularyFilePath = strVocFile;
+    // [iOS port] Frame keeps image-geometry data in static members that are computed once. Force a
+    // recomputation so a new System with a different camera/resolution starts from a clean state.
+    Frame::mbInitialComputations = true;
 
-    bool loadedAtlas = false;
+    //Create KeyFrame Database
+    mpKeyFrameDatabase = new KeyFrameDatabase(*mpVocabulary);
 
-    if(mStrLoadAtlasFromFile.empty())
-    {
-        //Load ORB Vocabulary
-        cout << endl << "Loading ORB Vocabulary. This could take a while..." << endl;
-
-        mpVocabulary = new ORBVocabulary();
-        bool bVocLoad = mpVocabulary->loadFromTextFile(strVocFile);
-        if(!bVocLoad)
-        {
-            cerr << "Wrong path to vocabulary. " << endl;
-            cerr << "Falied to open at: " << strVocFile << endl;
-            exit(-1);
-        }
-        cout << "Vocabulary loaded!" << endl << endl;
-
-        //Create KeyFrame Database
-        mpKeyFrameDatabase = new KeyFrameDatabase(*mpVocabulary);
-
-        //Create the Atlas
-        cout << "Initialization of Atlas from scratch " << endl;
-        mpAtlas = new Atlas(0);
-    }
-    else
-    {
-        //Load ORB Vocabulary
-        cout << endl << "Loading ORB Vocabulary. This could take a while..." << endl;
-
-        mpVocabulary = new ORBVocabulary();
-        bool bVocLoad = mpVocabulary->loadFromTextFile(strVocFile);
-        if(!bVocLoad)
-        {
-            cerr << "Wrong path to vocabulary. " << endl;
-            cerr << "Falied to open at: " << strVocFile << endl;
-            exit(-1);
-        }
-        cout << "Vocabulary loaded!" << endl << endl;
-
-        //Create KeyFrame Database
-        mpKeyFrameDatabase = new KeyFrameDatabase(*mpVocabulary);
-
-        cout << "Load File" << endl;
-
-        // Load the file with an earlier session
-        //clock_t start = clock();
-        cout << "Initialization of Atlas from file: " << mStrLoadAtlasFromFile << endl;
-        bool isRead = LoadAtlas(FileType::BINARY_FILE);
-
-        if(!isRead)
-        {
-            cout << "Error to load the file, please try with other session file or vocabulary file" << endl;
-            exit(-1);
-        }
-        //mpKeyFrameDatabase = new KeyFrameDatabase(*mpVocabulary);
-
-
-        //cout << "KF in DB: " << mpKeyFrameDatabase->mnNumKFs << "; words: " << mpKeyFrameDatabase->mnNumWords << endl;
-
-        loadedAtlas = true;
-
-        mpAtlas->CreateNewMap();
-
-        //clock_t timeElapsed = clock() - start;
-        //unsigned msElapsed = timeElapsed / (CLOCKS_PER_SEC / 1000);
-        //cout << "Binary file read in " << msElapsed << " ms" << endl;
-
-        //usleep(10*1000*1000);
-    }
-
+    //Create the Atlas
+    cout << "Initialization of Atlas from scratch " << endl;
+    mpAtlas = new Atlas(0);
 
     if (mSensor==IMU_STEREO || mSensor==IMU_MONOCULAR || mSensor==IMU_RGBD)
         mpAtlas->SetInertialSensor();
 
-    //Create Drawers. These are used by the Viewer
+    //Create Drawers. MapDrawer keeps the latest camera pose for the app.
     mpFrameDrawer = new FrameDrawer(mpAtlas);
     mpMapDrawer = new MapDrawer(mpAtlas, strSettingsFile, settings_);
 
@@ -194,7 +175,6 @@ System::System(const string &strVocFile, const string &strSettingsFile, const eS
     //Initialize the Local Mapping thread and launch
     mpLocalMapper = new LocalMapping(this, mpAtlas, mSensor==MONOCULAR || mSensor==IMU_MONOCULAR,
                                      mSensor==IMU_MONOCULAR || mSensor==IMU_STEREO || mSensor==IMU_RGBD, strSequence);
-    mptLocalMapping = new thread(&ORB_SLAM3::LocalMapping::Run,mpLocalMapper);
     mpLocalMapper->mInitFr = initFr;
     if(settings_)
         mpLocalMapper->mThFarPoints = settings_->thFarPoints();
@@ -208,10 +188,9 @@ System::System(const string &strVocFile, const string &strSettingsFile, const eS
     else
         mpLocalMapper->mbFarPoints = false;
 
-    //Initialize the Loop Closing thread and launch
+    //Initialize the Loop Closing thread
     // mSensor!=MONOCULAR && mSensor!=IMU_MONOCULAR
     mpLoopCloser = new LoopClosing(mpAtlas, mpKeyFrameDatabase, mpVocabulary, mSensor!=MONOCULAR, activeLC); // mSensor!=MONOCULAR);
-    mptLoopClosing = new thread(&ORB_SLAM3::LoopClosing::Run, mpLoopCloser);
 
     //Set pointers between threads
     mpTracker->SetLocalMapper(mpLocalMapper);
@@ -223,30 +202,104 @@ System::System(const string &strVocFile, const string &strSettingsFile, const eS
     mpLoopCloser->SetTracker(mpTracker);
     mpLoopCloser->SetLocalMapper(mpLocalMapper);
 
-    //usleep(10*1000*1000);
-
-    //Initialize the Viewer thread and launch
-    if(bUseViewer)
-    //if(false) // TODO
-    {
-        mpViewer = new Viewer(this, mpFrameDrawer,mpMapDrawer,mpTracker,strSettingsFile,settings_);
-        mptViewer = new thread(&Viewer::Run, mpViewer);
-        mpTracker->SetViewer(mpViewer);
-        mpLoopCloser->mpViewer = mpViewer;
-        mpViewer->both = mpFrameDrawer->both;
-    }
+    // [iOS port] Launch the threads only once every pointer is wired up.
+    mptLocalMapping = new thread(&ORB_SLAM3::LocalMapping::Run,mpLocalMapper);
+    mptLoopClosing = new thread(&ORB_SLAM3::LoopClosing::Run, mpLoopCloser);
+    mptViewer = nullptr;
 
     // Fix verbosity
     Verbose::SetTh(Verbose::VERBOSITY_QUIET);
+}
 
+System::~System()
+{
+    {
+        unique_lock<mutex> lock(mMutexReset);
+        mbShutDown = true;
+    }
+
+    // Abort any global BA, then stop Loop Closing while Local Mapping is still alive (loop
+    // correction waits for Local Mapping to pause), then stop Local Mapping.
+    mpLoopCloser->StopGlobalBundleAdjustment();
+    mpLoopCloser->RequestFinish();
+    if(mptLoopClosing && mptLoopClosing->joinable())
+        mptLoopClosing->join();
+    mpLoopCloser->StopGlobalBundleAdjustment();
+
+    mpLocalMapper->RequestFinish();
+    mpLocalMapper->Release();
+    if(mptLocalMapping && mptLocalMapping->joinable())
+        mptLocalMapping->join();
+
+    delete mptLoopClosing;
+    delete mptLocalMapping;
+
+    FreeMapMemory();
+
+    delete mpTracker;
+    delete mpLocalMapper;
+    delete mpLoopCloser;
+    delete mpFrameDrawer;
+    delete mpMapDrawer;
+    delete mpKeyFrameDatabase;
+    delete mpAtlas;
+    delete settings_;
+    if(mbOwnsVocabulary)
+        delete mpVocabulary;
+}
+
+void System::FreeMapMemory()
+{
+    // Upstream ORB-SLAM3 never frees KeyFrames/MapPoints. Once every thread has been joined nothing
+    // else can reach them, so delete everything still referenced by the Atlas.
+    std::unordered_set<KeyFrame*> sKFs;
+    std::unordered_set<MapPoint*> sMPs;
+    for(Map* pMap : mpAtlas->GetAllMaps())
+    {
+        if(!pMap)
+            continue;
+        for(KeyFrame* pKF : pMap->GetAllKeyFrames())
+            if(pKF) sKFs.insert(pKF);
+        for(MapPoint* pMP : pMap->GetAllMapPoints())
+            if(pMP) sMPs.insert(pMP);
+    }
+    for(KeyFrame* pKF : sKFs)
+        delete pKF;
+    for(MapPoint* pMP : sMPs)
+        delete pMP;
+}
+
+bool System::GetCurrentCameraPose(Sophus::SE3f &Twc)
+{
+    return mpMapDrawer->GetCurrentCameraPose(Twc);
+}
+
+bool System::IsImuInitialized()
+{
+    return mpAtlas->isImuInitialized();
+}
+
+int System::GetNumLoopClosures()
+{
+    return mpLoopCloser->mnLoopsClosed.load();
+}
+
+int System::GetNumMapMerges()
+{
+    return mpLoopCloser->mnMapsMerged.load();
 }
 
 Sophus::SE3f System::TrackStereo(const cv::Mat &imLeft, const cv::Mat &imRight, const double &timestamp, const vector<IMU::Point>& vImuMeas, string filename)
 {
+    {
+        unique_lock<mutex> lock(mMutexReset);
+        if(mbShutDown)
+            return Sophus::SE3f();
+    }
+
     if(mSensor!=STEREO && mSensor!=IMU_STEREO)
     {
-        cerr << "ERROR: you called TrackStereo but input sensor was not set to Stereo nor Stereo-Inertial." << endl;
-        exit(-1);
+        throw std::logic_error("TrackStereo called but input sensor is not Stereo nor Stereo-Inertial");
     }
 
     cv::Mat imLeftToFeed, imRightToFeed;
@@ -327,10 +380,15 @@ Sophus::SE3f System::TrackStereo(const cv::Mat &imLeft, const cv::Mat &imRight, 
 
 Sophus::SE3f System::TrackRGBD(const cv::Mat &im, const cv::Mat &depthmap, const double &timestamp, const vector<IMU::Point>& vImuMeas, string filename)
 {
+    {
+        unique_lock<mutex> lock(mMutexReset);
+        if(mbShutDown)
+            return Sophus::SE3f();
+    }
+
     if(mSensor!=RGBD  && mSensor!=IMU_RGBD)
     {
-        cerr << "ERROR: you called TrackRGBD but input sensor was not set to RGBD." << endl;
-        exit(-1);
+        throw std::logic_error("TrackRGBD called but input sensor is not RGB-D nor RGB-D-Inertial");
     }
 
     cv::Mat imToFeed = im.clone();
@@ -407,8 +465,7 @@ Sophus::SE3f System::TrackMonocular(const cv::Mat &im, const double &timestamp, 
 
     if(mSensor!=MONOCULAR && mSensor!=IMU_MONOCULAR)
     {
-        cerr << "ERROR: you called TrackMonocular but input sensor was not set to Monocular nor Monocular-Inertial." << endl;
-        exit(-1);
+        throw std::logic_error("TrackMonocular called but input sensor is not Monocular nor Monocular-Inertial");
     }
 
     cv::Mat imToFeed = im.clone();
@@ -545,14 +602,6 @@ void System::Shutdown()
         /*usleep(5000);
     }*/
 
-    if(!mStrSaveAtlasToFile.empty())
-    {
-        Verbose::PrintMess("Atlas saving to file " + mStrSaveAtlasToFile, Verbose::VERBOSITY_NORMAL);
-        SaveAtlas(FileType::BINARY_FILE);
-    }
-
-    /*if(mpViewer)
-        pangolin::BindToContext("ORB-SLAM2: Map Viewer");*/
 
 #ifdef REGISTER_TIMES
     mpTracker->PrintTimeStats();
@@ -1399,151 +1448,6 @@ void System::InsertTrackTime(double& time)
     mpTracker->vdTrackTotal_ms.push_back(time);
 }
 #endif
-
-void System::SaveAtlas(int type){
-    if(!mStrSaveAtlasToFile.empty())
-    {
-        //clock_t start = clock();
-
-        // Save the current session
-        mpAtlas->PreSave();
-
-        string pathSaveFileName = "./";
-        pathSaveFileName = pathSaveFileName.append(mStrSaveAtlasToFile);
-        pathSaveFileName = pathSaveFileName.append(".osa");
-
-        string strVocabularyChecksum = CalculateCheckSum(mStrVocabularyFilePath,TEXT_FILE);
-        std::size_t found = mStrVocabularyFilePath.find_last_of("/\\");
-        string strVocabularyName = mStrVocabularyFilePath.substr(found+1);
-
-        if(type == TEXT_FILE) // File text
-        {
-            cout << "Starting to write the save text file " << endl;
-            std::remove(pathSaveFileName.c_str());
-            std::ofstream ofs(pathSaveFileName, std::ios::binary);
-            boost::archive::text_oarchive oa(ofs);
-
-            oa << strVocabularyName;
-            oa << strVocabularyChecksum;
-            oa << mpAtlas;
-            cout << "End to write the save text file" << endl;
-        }
-        else if(type == BINARY_FILE) // File binary
-        {
-            cout << "Starting to write the save binary file" << endl;
-            std::remove(pathSaveFileName.c_str());
-            std::ofstream ofs(pathSaveFileName, std::ios::binary);
-            boost::archive::binary_oarchive oa(ofs);
-            oa << strVocabularyName;
-            oa << strVocabularyChecksum;
-            oa << mpAtlas;
-            cout << "End to write save binary file" << endl;
-        }
-    }
-}
-
-bool System::LoadAtlas(int type)
-{
-    string strFileVoc, strVocChecksum;
-    bool isRead = false;
-
-    string pathLoadFileName = "./";
-    pathLoadFileName = pathLoadFileName.append(mStrLoadAtlasFromFile);
-    pathLoadFileName = pathLoadFileName.append(".osa");
-
-    if(type == TEXT_FILE) // File text
-    {
-        cout << "Starting to read the save text file " << endl;
-        std::ifstream ifs(pathLoadFileName, std::ios::binary);
-        if(!ifs.good())
-        {
-            cout << "Load file not found" << endl;
-            return false;
-        }
-        boost::archive::text_iarchive ia(ifs);
-        ia >> strFileVoc;
-        ia >> strVocChecksum;
-        ia >> mpAtlas;
-        cout << "End to load the save text file " << endl;
-        isRead = true;
-    }
-    else if(type == BINARY_FILE) // File binary
-    {
-        cout << "Starting to read the save binary file"  << endl;
-        std::ifstream ifs(pathLoadFileName, std::ios::binary);
-        if(!ifs.good())
-        {
-            cout << "Load file not found" << endl;
-            return false;
-        }
-        boost::archive::binary_iarchive ia(ifs);
-        ia >> strFileVoc;
-        ia >> strVocChecksum;
-        ia >> mpAtlas;
-        cout << "End to load the save binary file" << endl;
-        isRead = true;
-    }
-
-    if(isRead)
-    {
-        //Check if the vocabulary is the same
-        string strInputVocabularyChecksum = CalculateCheckSum(mStrVocabularyFilePath,TEXT_FILE);
-
-        if(strInputVocabularyChecksum.compare(strVocChecksum) != 0)
-        {
-            cout << "The vocabulary load isn't the same which the load session was created " << endl;
-            cout << "-Vocabulary name: " << strFileVoc << endl;
-            return false; // Both are differents
-        }
-
-        mpAtlas->SetKeyFrameDababase(mpKeyFrameDatabase);
-        mpAtlas->SetORBVocabulary(mpVocabulary);
-        mpAtlas->PostLoad();
-
-        return true;
-    }
-    return false;
-}
-
-string System::CalculateCheckSum(string filename, int type)
-{
-    string checksum = "";
-
-    unsigned char c[MD5_DIGEST_LENGTH];
-
-    std::ios_base::openmode flags = std::ios::in;
-    if(type == BINARY_FILE) // Binary file
-        flags = std::ios::in | std::ios::binary;
-
-    ifstream f(filename.c_str(), flags);
-    if ( !f.is_open() )
-    {
-        cout << "[E] Unable to open the in file " << filename << " for Md5 hash." << endl;
-        return checksum;
-    }
-
-    MD5_CTX md5Context;
-    char buffer[1024];
-
-    MD5_Init (&md5Context);
-    while ( int count = f.readsome(buffer, sizeof(buffer)))
-    {
-        MD5_Update(&md5Context, buffer, count);
-    }
-
-    f.close();
-
-    MD5_Final(c, &md5Context );
-
-    for(int i = 0; i < MD5_DIGEST_LENGTH; i++)
-    {
-        char aux[10];
-        sprintf(aux,"%02x", c[i]);
-        checksum = checksum + aux;
-    }
-
-    return checksum;
-}
 
 } //namespace ORB_SLAM
 

@@ -14,19 +14,21 @@
 *
 * You should have received a copy of the GNU General Public License along with ORB-SLAM3.
 * If not, see <http://www.gnu.org/licenses/>.
+*
+* MODIFIED for the iOS port (see IOS_CHANGES.md): the Pangolin/OpenGL drawing code was
+* removed. Only the thread-safe "current camera pose" holder used by Tracking remains; the
+* iOS app renders the map itself with Metal.
 */
 
 
 #ifndef MAPDRAWER_H
 #define MAPDRAWER_H
 
-#include"Atlas.h"
-#include"MapPoint.h"
-#include"KeyFrame.h"
+#include "Atlas.h"
 #include "Settings.h"
-#include<pangolin/pangolin.h>
 
-#include<mutex>
+#include <sophus/se3.hpp>
+#include <mutex>
 
 namespace ORB_SLAM3
 {
@@ -39,39 +41,18 @@ public:
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
     MapDrawer(Atlas* pAtlas, const string &strSettingPath, Settings* settings);
 
-    void newParameterLoader(Settings* settings);
-
     Atlas* mpAtlas;
 
-    void DrawMapPoints();
-    void DrawKeyFrames(const bool bDrawKF, const bool bDrawGraph, const bool bDrawInertialGraph, const bool bDrawOptLba);
-    void DrawCurrentCamera(pangolin::OpenGlMatrix &Twc);
+    // Called by Tracking with the latest world->camera transform.
     void SetCurrentCameraPose(const Sophus::SE3f &Tcw);
-    void SetReferenceKeyFrame(KeyFrame *pKF);
-    void GetCurrentOpenGLCameraMatrix(pangolin::OpenGlMatrix &M, pangolin::OpenGlMatrix &MOw);
+
+    // Returns the latest camera->world transform (Twc) and whether one has been set.
+    bool GetCurrentCameraPose(Sophus::SE3f &Twc);
 
 private:
-
-    bool ParseViewerParamFile(cv::FileStorage &fSettings);
-
-    float mKeyFrameSize;
-    float mKeyFrameLineWidth;
-    float mGraphLineWidth;
-    float mPointSize;
-    float mCameraSize;
-    float mCameraLineWidth;
-
-    Sophus::SE3f mCameraPose;
-
+    Sophus::SE3f mCameraPose; // Twc
+    bool mbHasPose;
     std::mutex mMutexCamera;
-
-    float mfFrameColors[6][3] = {{0.0f, 0.0f, 1.0f},
-                                {0.8f, 0.4f, 1.0f},
-                                {1.0f, 0.2f, 0.4f},
-                                {0.6f, 0.0f, 1.0f},
-                                {1.0f, 1.0f, 0.0f},
-                                {0.0f, 1.0f, 1.0f}};
-
 };
 
 } //namespace ORB_SLAM

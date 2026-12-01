@@ -29,10 +29,7 @@
 #include <sophus/se3.hpp>
 #include <mutex>
 
-#include "SerializationUtils.h"
 
-#include <boost/serialization/serialization.hpp>
-#include <boost/serialization/vector.hpp>
 
 namespace ORB_SLAM3
 {
@@ -61,18 +58,6 @@ public:
 //IMU biases (gyro and accelerometer)
 class Bias
 {
-    friend class boost::serialization::access;
-    template<class Archive>
-    void serialize(Archive & ar, const unsigned int version)
-    {
-        ar & bax;
-        ar & bay;
-        ar & baz;
-
-        ar & bwx;
-        ar & bwy;
-        ar & bwz;
-    }
 
 public:
     Bias():bax(0),bay(0),baz(0),bwx(0),bwy(0),bwz(0){}
@@ -91,18 +76,6 @@ public:
 //IMU calibration (Tbc, Tcb, noise)
 class Calib
 {
-    friend class boost::serialization::access;
-    template<class Archive>
-    void serialize(Archive & ar, const unsigned int version)
-    {
-        serializeSophusSE3(ar,mTcb,version);
-        serializeSophusSE3(ar,mTbc,version);
-
-        ar & boost::serialization::make_array(Cov.diagonal().data(), Cov.diagonal().size());
-        ar & boost::serialization::make_array(CovWalk.diagonal().data(), CovWalk.diagonal().size());
-
-        ar & mbIsSet;
-    }
 
 public:
 
@@ -142,31 +115,6 @@ public:
 //Preintegration of Imu Measurements
 class Preintegrated
 {
-    friend class boost::serialization::access;
-    template<class Archive>
-    void serialize(Archive & ar, const unsigned int version)
-    {
-        ar & dT;
-        ar & boost::serialization::make_array(C.data(), C.size());
-        ar & boost::serialization::make_array(Info.data(), Info.size());
-        ar & boost::serialization::make_array(Nga.diagonal().data(), Nga.diagonal().size());
-        ar & boost::serialization::make_array(NgaWalk.diagonal().data(), NgaWalk.diagonal().size());
-        ar & b;
-        ar & boost::serialization::make_array(dR.data(), dR.size());
-        ar & boost::serialization::make_array(dV.data(), dV.size());
-        ar & boost::serialization::make_array(dP.data(), dP.size());
-        ar & boost::serialization::make_array(JRg.data(), JRg.size());
-        ar & boost::serialization::make_array(JVg.data(), JVg.size());
-        ar & boost::serialization::make_array(JVa.data(), JVa.size());
-        ar & boost::serialization::make_array(JPg.data(), JPg.size());
-        ar & boost::serialization::make_array(JPa.data(), JPa.size());
-        ar & boost::serialization::make_array(avgA.data(), avgA.size());
-        ar & boost::serialization::make_array(avgW.data(), avgW.size());
-
-        ar & bu;
-        ar & boost::serialization::make_array(db.data(), db.size());
-        ar & mvMeasurements;
-    }
 
 public:
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
@@ -230,13 +178,6 @@ private:
 
     struct integrable
     {
-        template<class Archive>
-        void serialize(Archive & ar, const unsigned int version)
-        {
-            ar & boost::serialization::make_array(a.data(), a.size());
-            ar & boost::serialization::make_array(w.data(), w.size());
-            ar & t;
-        }
 
         EIGEN_MAKE_ALIGNED_OPERATOR_NEW
         integrable(){}

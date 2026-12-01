@@ -18,6 +18,9 @@
 #define __D_T_TEMPLATED_VOCABULARY__
 
 #include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <iostream>
 
 #include <vector>
 #include <numeric>
@@ -245,6 +248,25 @@ public:
    * @param filename
    */
   void saveToTextFile(const std::string &filename) const;  
+
+  /**
+   * [iOS port] Loads the vocabulary from the compact binary format written by
+   * saveToBinaryFile() or scripts/convert_vocabulary.py. Loading the binary file
+   * is roughly an order of magnitude faster than parsing ORBvoc.txt, which matters
+   * on a phone. Only valid for 8-bit descriptors stored as cv::Mat (FORB).
+   * Layout (little endian):
+   *   char[8] magic "ORBVOCB1", int32 k, int32 L, int32 scoring, int32 weighting,
+   *   uint32 nodeCount (excluding the root), then per node:
+   *   int32 parent, uint8 isLeaf, uint8 descriptor[F::L], float64 weight
+   * @param filename
+   */
+  bool loadFromBinaryFile(const std::string &filename);
+
+  /**
+   * [iOS port] Saves the vocabulary in the binary format read by loadFromBinaryFile().
+   * @param filename
+   */
+  bool saveToBinaryFile(const std::string &filename) const;
 
   /**
    * Saves the vocabulary into a file
@@ -1446,6 +1468,133 @@ void TemplatedVocabulary<TDescriptor,F>::saveToTextFile(const std::string &filen
     }
 
     f.close();
+}
+
+// --------------------------------------------------------------------------
+
+template<class TDescriptor, class F>
+bool TemplatedVocabulary<TDescriptor,F>::loadFromBinaryFile(const std::string &filename)
+{
+    std::ifstream f(filename.c_str(), std::ios::in | std::ios::binary);
+    if(!f.is_open())
+        return false;
+
+    f.seekg(0, std::ios::end);
+    const std::streamoff size = f.tellg();
+    f.seekg(0, std::ios::beg);
+    if(size < 28)
+        return false;
+
+    std::vector<unsigned char> buf((size_t)size);
+    if(!f.read(reinterpret_cast<char*>(buf.data()), size))
+        return false;
+
+    const unsigned char *p = buf.data();
+    const unsigned char *end = p + buf.size();
+
+    if(memcmp(p, "ORBVOCB1", 8) != 0)
+    {
+        std::cerr << "Vocabulary loading failure: not an ORBVOCB1 binary file" << endl;
+        return false;
+    }
+    p += 8;
+
+    int32_t header[4];
+    uint32_t nNodes;
+    memcpy(header, p, sizeof(header)); p += sizeof(header);
+    memcpy(&nNodes, p, sizeof(nNodes)); p += sizeof(nNodes);
+
+    m_k = header[0];
+    m_L = header[1];
+    const int n1 = header[2];
+    const int n2 = header[3];
+    if(m_k<0 || m_k>20 || m_L<1 || m_L>10 || n1<0 || n1>5 || n2<0 || n2>3)
+    {
+        std::cerr << "Vocabulary loading failure: corrupt binary header" << endl;
+        return false;
+    }
+
+    const size_t recordSize = sizeof(int32_t) + 1 + F::L + sizeof(double);
+    if((size_t)(end - p) != (size_t)nNodes * recordSize)
+    {
+        std::cerr << "Vocabulary loading failure: unexpected binary file size" << endl;
+        return false;
+    }
+
+    m_scoring = (ScoringType)n1;
+    m_weighting = (WeightingType)n2;
+    createScoringObject();
+
+    m_words.clear();
+    m_nodes.clear();
+    m_nodes.resize((size_t)nNodes + 1);
+    m_nodes[0].id = 0;
+    m_words.reserve(nNodes);
+
+    for(uint32_t i = 0; i < nNodes; i++)
+    {
+        const NodeId nid = i + 1;
+        Node &node = m_nodes[nid];
+        node.id = nid;
+
+        int32_t pid;
+        memcpy(&pid, p, sizeof(pid)); p += sizeof(pid);
+        if(pid < 0 || (uint32_t)pid >= nid)
+        {
+            std::cerr << "Vocabulary loading failure: invalid parent id" << endl;
+            m_nodes.clear();
+            m_words.clear();
+            return false;
+        }
+        node.parent = pid;
+        m_nodes[pid].children.push_back(nid);
+
+        const bool isLeaf = (*p != 0); p += 1;
+
+        node.descriptor.create(1, F::L, CV_8U);
+        memcpy(node.descriptor.data, p, F::L); p += F::L;
+
+        double w;
+        memcpy(&w, p, sizeof(w)); p += sizeof(w);
+        node.weight = w;
+
+        if(isLeaf)
+        {
+            node.word_id = m_words.size();
+            m_words.push_back(&node);
+        }
+    }
+
+    return true;
+}
+
+// --------------------------------------------------------------------------
+
+template<class TDescriptor, class F>
+bool TemplatedVocabulary<TDescriptor,F>::saveToBinaryFile(const std::string &filename) const
+{
+    std::ofstream f(filename.c_str(), std::ios::out | std::ios::binary);
+    if(!f.is_open())
+        return false;
+
+    f.write("ORBVOCB1", 8);
+    const int32_t header[4] = { m_k, m_L, (int32_t)m_scoring, (int32_t)m_weighting };
+    f.write(reinterpret_cast<const char*>(header), sizeof(header));
+    const uint32_t nNodes = m_nodes.empty() ? 0 : (uint32_t)(m_nodes.size() - 1);
+    f.write(reinterpret_cast<const char*>(&nNodes), sizeof(nNodes));
+
+    for(size_t i = 1; i < m_nodes.size(); i++)
+    {
+        const Node &node = m_nodes[i];
+        const int32_t pid = (int32_t)node.parent;
+        const unsigned char leaf = node.isLeaf() ? 1 : 0;
+        const double w = (double)node.weight;
+        f.write(reinterpret_cast<const char*>(&pid), sizeof(pid));
+        f.write(reinterpret_cast<const char*>(&leaf), 1);
+        f.write(reinterpret_cast<const char*>(node.descriptor.data), F::L);
+        f.write(reinterpret_cast<const char*>(&w), sizeof(w));
+    }
+    return (bool)f;
 }
 
 // --------------------------------------------------------------------------

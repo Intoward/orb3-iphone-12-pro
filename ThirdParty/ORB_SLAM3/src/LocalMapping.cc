@@ -25,6 +25,11 @@
 #include "GeometricTools.h"
 
 #include<mutex>
+
+#ifdef __APPLE__
+#include <pthread.h>
+#include <pthread/qos.h>
+#endif
 #include<chrono>
 
 namespace ORB_SLAM3
@@ -63,6 +68,12 @@ void LocalMapping::SetTracker(Tracking *pTracker)
 
 void LocalMapping::Run()
 {
+#ifdef __APPLE__
+    // [iOS port] Name the thread and give it a QoS class so the scheduler keeps it on the
+    // performance cores (LocalMapping) or lets it yield to tracking (LoopClosing / GBA).
+    pthread_setname_np("ORB-SLAM3.LocalMapping");
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
     mbFinished = false;
 
     while(1)

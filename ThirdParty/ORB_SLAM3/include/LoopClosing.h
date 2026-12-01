@@ -28,9 +28,9 @@
 
 #include "KeyFrameDatabase.h"
 
-#include <boost/algorithm/string.hpp>
 #include <thread>
 #include <mutex>
+#include <atomic>
 #include "Thirdparty/g2o/g2o/types/types_seven_dof_expmap.h"
 
 namespace ORB_SLAM3
@@ -81,6 +81,13 @@ public:
     void RequestFinish();
 
     bool isFinished();
+
+    // [iOS port] Abort a running global BA and join its thread.
+    void StopGlobalBundleAdjustment();
+
+    // [iOS port] Event counters for the app UI (incremented once per corrected loop / map merge).
+    std::atomic<int> mnLoopsClosed{0};
+    std::atomic<int> mnMapsMerged{0};
 
     Viewer* mpViewer;
 
@@ -223,7 +230,7 @@ protected:
     bool mbFixScale;
 
 
-    bool mnFullBAIdx;
+    int mnFullBAIdx; // [iOS port] was bool upstream; ++ on bool is ill-formed in C++17
 
 
 

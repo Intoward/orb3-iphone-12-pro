@@ -26,6 +26,11 @@
 #include "G2oTypes.h"
 
 #include<mutex>
+
+#ifdef __APPLE__
+#include <pthread.h>
+#include <pthread/qos.h>
+#endif
 #include<thread>
 
 
@@ -89,6 +94,12 @@ void LoopClosing::SetLocalMapper(LocalMapping *pLocalMapper)
 
 void LoopClosing::Run()
 {
+#ifdef __APPLE__
+    // [iOS port] Name the thread and give it a QoS class so the scheduler keeps it on the
+    // performance cores (LocalMapping) or lets it yield to tracking (LoopClosing / GBA).
+    pthread_setname_np("ORB-SLAM3.LoopClosing");
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+#endif
     mbFinished =false;
 
     while(1)
@@ -988,12 +999,13 @@ void LoopClosing::CorrectLoop()
         {
             mpThreadGBA->detach();
             delete mpThreadGBA;
+            mpThreadGBA = NULL; // [iOS port] avoid a dangling pointer
         }
         cout << "  Done!!" << endl;
     }
 
     // Wait until Local Mapping has effectively stopped
-    while(!mpLocalMapper->isStopped())
+    while(!mpLocalMapper->isStopped() && !mpLocalMapper->isFinished()) // [iOS port] don't hang during shutdown
     {
         usleep(1000);
     }
@@ -1190,6 +1202,7 @@ void LoopClosing::CorrectLoop()
 #endif
 
     mpAtlas->InformNewBigChange();
+    mnLoopsClosed++; // [iOS port]
 
     // Add loop edge
     mpLoopMatchedKF->AddLoopEdge(mpCurrentKF);
@@ -1214,6 +1227,7 @@ void LoopClosing::CorrectLoop()
 
 void LoopClosing::MergeLocal()
 {
+    mnMapsMerged++; // [iOS port]
     int numTemporalKFs = 25; //Temporal KFs in the local window if the map is inertial.
 
     //Relationship to rebuild the essential graph, it is used two times, first in the local window and later in the rest of the map
@@ -1239,6 +1253,7 @@ void LoopClosing::MergeLocal()
         {
             mpThreadGBA->detach();
             delete mpThreadGBA;
+            mpThreadGBA = NULL; // [iOS port] avoid a dangling pointer
         }
         bRelaunchBA = true;
     }
@@ -1247,7 +1262,7 @@ void LoopClosing::MergeLocal()
     //cout << "Request Stop Local Mapping" << endl;
     mpLocalMapper->RequestStop();
     // Wait until Local Mapping has effectively stopped
-    while(!mpLocalMapper->isStopped())
+    while(!mpLocalMapper->isStopped() && !mpLocalMapper->isFinished()) // [iOS port] don't hang during shutdown
     {
         usleep(1000);
     }
@@ -1706,7 +1721,7 @@ void LoopClosing::MergeLocal()
 
         mpLocalMapper->RequestStop();
         // Wait until Local Mapping has effectively stopped
-        while(!mpLocalMapper->isStopped())
+        while(!mpLocalMapper->isStopped() && !mpLocalMapper->isFinished()) // [iOS port] don't hang during shutdown
         {
             usleep(1000);
         }
@@ -1782,6 +1797,7 @@ void LoopClosing::MergeLocal()
 
 void LoopClosing::MergeLocal2()
 {
+    mnMapsMerged++; // [iOS port]
     //cout << "Merge detected!!!!" << endl;
 
     int numTemporalKFs = 11; //TODO (set by parameter): Temporal KFs in the local window if the map is inertial.
@@ -1812,6 +1828,7 @@ void LoopClosing::MergeLocal2()
         {
             mpThreadGBA->detach();
             delete mpThreadGBA;
+            mpThreadGBA = NULL; // [iOS port] avoid a dangling pointer
         }
         bRelaunchBA = true;
     }
@@ -1820,7 +1837,7 @@ void LoopClosing::MergeLocal2()
     //cout << "Request Stop Local Mapping" << endl;
     mpLocalMapper->RequestStop();
     // Wait until Local Mapping has effectively stopped
-    while(!mpLocalMapper->isStopped())
+    while(!mpLocalMapper->isStopped() && !mpLocalMapper->isFinished()) // [iOS port] don't hang during shutdown
     {
         usleep(1000);
     }
@@ -2266,7 +2283,13 @@ void LoopClosing::ResetIfRequested()
 }
 
 void LoopClosing::RunGlobalBundleAdjustment(Map* pActiveMap, unsigned long nLoopKF)
-{  
+{
+#ifdef __APPLE__
+    // [iOS port] Name the thread and give it a QoS class so the scheduler keeps it on the
+    // performance cores (LocalMapping) or lets it yield to tracking (LoopClosing / GBA).
+    pthread_setname_np("ORB-SLAM3.GlobalBA");
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+#endif  
     Verbose::PrintMess("Starting Global Bundle Adjustment", Verbose::VERBOSITY_NORMAL);
 
 #ifdef REGISTER_TIMES
@@ -2508,6 +2531,31 @@ void LoopClosing::RunGlobalBundleAdjustment(Map* pActiveMap, unsigned long nLoop
         mbFinishedGBA = true;
         mbRunningGBA = false;
     }
+}
+
+// [iOS port] Abort a running global bundle adjustment and wait (bounded) for it to exit.
+// Used by System::~System() so no optimisation thread outlives the map it works on.
+void LoopClosing::StopGlobalBundleAdjustment()
+{
+    std::thread* pThread = NULL;
+    {
+        unique_lock<mutex> lock(mMutexGBA);
+        mbStopGBA = true;
+        mnFullBAIdx++;
+        pThread = mpThreadGBA;
+        mpThreadGBA = NULL;
+    }
+
+    if(pThread)
+    {
+        if(pThread->joinable())
+            pThread->join();
+        delete pThread;
+    }
+
+    // Older, already detached GBA threads notice mbStopGBA and finish quickly.
+    for(int i = 0; i < 1000 && isRunningGBA(); i++)
+        usleep(5000);
 }
 
 void LoopClosing::RequestFinish()
