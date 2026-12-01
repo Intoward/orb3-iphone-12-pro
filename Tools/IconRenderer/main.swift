@@ -1,4 +1,4 @@
-// Renders the app icon and a mascot mood sheet with the app's own SwiftUI drawing code.
+// Renders the app icon, a mascot mood sheet and the README banner with the app's own SwiftUI drawing code.
 // Run Tools/IconRenderer/render.sh on a Mac (macOS 13+, Command Line Tools are enough).
 
 import AppKit
@@ -24,13 +24,15 @@ struct IconRenderer {
         .padding(24)
         try writePNG(sheet, size: CGSize(width: 5 * 200 + 4 * 24 + 48, height: 248), opaque: false,
                      to: "\(out)/mascot-moods.png")
-        print("wrote \(out)/AppIcon-1024.png and \(out)/mascot-moods.png")
+        // README banner (2x for sharp text on GitHub).
+        try writePNG(BannerView(), size: BannerView.size, opaque: true, scale: 2, to: "\(out)/banner.png")
+        print("wrote AppIcon-1024.png, mascot-moods.png and banner.png to \(out)")
     }
 
     @MainActor
-    static func writePNG<V: View>(_ view: V, size: CGSize, opaque: Bool, to path: String) throws {
+    static func writePNG<V: View>(_ view: V, size: CGSize, opaque: Bool, scale: CGFloat = 1, to path: String) throws {
         let renderer = ImageRenderer(content: view.frame(width: size.width, height: size.height))
-        renderer.scale = 1
+        renderer.scale = scale
         guard let image = renderer.cgImage else { throw NSError(domain: "render", code: 1) }
 
         var output = image

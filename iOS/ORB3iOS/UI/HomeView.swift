@@ -118,8 +118,8 @@ struct HomeView: View {
         switch model.vocabulary {
         case .loading:
             return "warming up the griddle…\nloading the ORB vocabulary ✧"
-        case .ready(let seconds):
-            return "ready to map! pick a flavor ✦\n(vocab loaded in \(String(format: "%.1f", seconds)) s)"
+        case .ready:
+            return "ready to map!\npick a flavor ✦"
         case .failed(let message):
             return "oh no (>_<)\n\(message)"
         }

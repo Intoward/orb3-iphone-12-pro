@@ -33,6 +33,10 @@ enum Theme {
         if UIFont(name: "HiraMaruProN-W4", size: size) != nil {
             return .custom("HiraMaruProN-W4", size: size)
         }
+        #elseif canImport(AppKit)
+        if NSFont(name: "HiraMaruProN-W4", size: size) != nil {  // icon/banner renderer on macOS
+            return .custom("HiraMaruProN-W4", size: size)
+        }
         #endif
         return rounded(size, .medium)
     }
